@@ -1,0 +1,241 @@
+"""Simple Tkinter window for the P2P file-transfer app.
+
+Uses the same PeerDiscovery and FileTransfer classes as the command-line menu
+in main.py, so it does not change how the network code works.
+
+Run from the repository root:
+    PYTHONPATH=src python3 -m p2p_core.gui                 (Mac / Linux)
+    $env:PYTHONPATH="src"; python -m p2p_core.gui          (Windows PowerShell)
+"""
+import os
+import queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from .discovery import PeerDiscovery
+from .transfer import FileTransfer
+from .utils import get_local_ip
+
+BROADCAST_PORT = 50000
+TCP_PORT = 50001
+SAVE_DIR = "./received_files"
+BROADCAST_EVERY = 3.0   # seconds
+TICK_MS = 500           # how often the window refreshes
+
+
+class App:
+    def __init__(self, root: tk.Tk, handle: str):
+        self.root = root
+        self.handle = handle
+        self.my_ip = get_local_ip()
+        self.results = queue.Queue()      # worker threads -> window
+        self.sending = False
+        self.peer_ips = []                # parallel to the listbox rows
+        self.seen_files = set()           # (name, size, mtime) already announced
+        self.pending_files = {}           # name -> signature, waiting to settle
+
+        self.discovery = PeerDiscovery(BROADCAST_PORT, handle)
+        self.transfer = FileTransfer(TCP_PORT, SAVE_DIR, sender_name=handle)
+        self.stop_broadcast = threading.Event()
+
+        self._build_window()
+        self._start_network()
+        self._remember_existing_files()
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.after(TICK_MS, self._tick)
+
+    # ---------- window layout ----------
+    def _build_window(self):
+        self.root.title("P2P AirDrop")
+        self.root.minsize(460, 460)
+        frame = ttk.Frame(self.root, padding=12)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text=f"You are {self.handle}  ({self.my_ip})",
+                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+
+        ttk.Label(frame, text="Nearby computers (click one):").pack(anchor="w", pady=(12, 2))
+        self.listbox = tk.Listbox(frame, height=7, exportselection=False)
+        self.listbox.pack(fill="x")
+        self.empty_hint = ttk.Label(frame, foreground="gray",
+                                    text="Searching... peers appear within a few seconds.")
+        self.empty_hint.pack(anchor="w")
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Or type an IP address:").pack(side="left")
+        self.ip_entry = ttk.Entry(row, width=18)
+        self.ip_entry.pack(side="left", padx=6)
+
+        self.send_btn = ttk.Button(frame, text="Choose file and send...", command=self.on_send)
+        self.send_btn.pack(fill="x", pady=(12, 4))
+        self.progress = ttk.Progressbar(frame, mode="indeterminate")
+        self.progress.pack(fill="x")
+
+        ttk.Label(frame, text="Activity:").pack(anchor="w", pady=(12, 2))
+        log_frame = ttk.Frame(frame)
+        log_frame.pack(fill="both", expand=True)
+        self.log_box = tk.Text(log_frame, height=8, state="disabled", wrap="word")
+        scroll = ttk.Scrollbar(log_frame, command=self.log_box.yview)
+        self.log_box.configure(yscrollcommand=scroll.set)
+        self.log_box.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        self.status = ttk.Label(frame, text=f"Receiving into: {os.path.abspath(SAVE_DIR)}",
+                                foreground="gray")
+        self.status.pack(anchor="w", pady=(6, 0))
+
+    def log(self, text: str):
+        self.log_box.configure(state="normal")
+        self.log_box.insert("end", text + "\n")
+        self.log_box.see("end")
+        self.log_box.configure(state="disabled")
+
+    # ---------- network start / stop ----------
+    def _start_network(self):
+        self.discovery.start_listening()
+        self.transfer.start_server()
+
+        def broadcast_loop():
+            while not self.stop_broadcast.is_set():
+                try:
+                    self.discovery.broadcast_presence()
+                except OSError:
+                    pass  # network briefly unavailable; try again next round
+                self.stop_broadcast.wait(BROADCAST_EVERY)
+
+        threading.Thread(target=broadcast_loop, daemon=True).start()
+        self.log("Started. Waiting for other computers on this network.")
+
+    def close(self):
+        self.stop_broadcast.set()
+        self.discovery.stop()
+        self.transfer.stop()
+        self.root.destroy()
+
+    # ---------- sending ----------
+    def _target_ip(self):
+        typed = self.ip_entry.get().strip()
+        if typed:
+            return typed
+        sel = self.listbox.curselection()
+        if sel and sel[0] < len(self.peer_ips):
+            return self.peer_ips[sel[0]]
+        return None
+
+    def on_send(self):
+        if self.sending:
+            return
+        ip = self._target_ip()
+        if not ip:
+            messagebox.showinfo("Pick a computer",
+                                "Click a computer in the list, or type its IP address first.")
+            return
+        path = filedialog.askopenfilename(title="Choose a file to send")
+        if not path:
+            return
+        self.sending = True
+        self.send_btn.state(["disabled"])
+        self.progress.start(12)
+        self.log(f"Sending {os.path.basename(path)} to {ip}...")
+
+        def worker():
+            ok = self.transfer.send_file(ip, path)
+            self.results.put((ok, os.path.basename(path), ip))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---------- periodic refresh ----------
+    def _tick(self):
+        self._refresh_peers()
+        self._check_send_results()
+        self._check_received_files()
+        self.root.after(TICK_MS, self._tick)
+
+    def _refresh_peers(self):
+        peers = self.discovery.get_active_peers()   # {ip: name}
+        ips = sorted(peers)
+        if ips == self.peer_ips:
+            return
+        selected_ip = None
+        sel = self.listbox.curselection()
+        if sel and sel[0] < len(self.peer_ips):
+            selected_ip = self.peer_ips[sel[0]]
+        self.peer_ips = ips
+        self.listbox.delete(0, "end")
+        for ip in ips:
+            self.listbox.insert("end", f"{peers[ip]}  ({ip})")
+        if selected_ip in ips:
+            self.listbox.selection_set(ips.index(selected_ip))
+        if ips:
+            self.empty_hint.pack_forget()
+        else:
+            self.empty_hint.pack(anchor="w")
+
+    def _check_send_results(self):
+        try:
+            while True:
+                ok, name, ip = self.results.get_nowait()
+                self.sending = False
+                self.progress.stop()
+                self.send_btn.state(["!disabled"])
+                if ok:
+                    self.log(f"Sent {name} to {ip}.")
+                else:
+                    self.log(f"Could not send {name} to {ip}. "
+                             "Check the IP address and that the other app is running.")
+                    messagebox.showerror("Transfer failed",
+                                         f"Could not send {name} to {ip}.")
+        except queue.Empty:
+            pass
+
+    # ---------- announcing received files ----------
+    def _signature(self, path):
+        st = os.stat(path)
+        return (st.st_size, st.st_mtime_ns)
+
+    def _remember_existing_files(self):
+        if os.path.isdir(SAVE_DIR):
+            for name in os.listdir(SAVE_DIR):
+                path = os.path.join(SAVE_DIR, name)
+                if os.path.isfile(path):
+                    self.seen_files.add((name, self._signature(path)))
+
+    def _check_received_files(self):
+        """A file counts as received once its size stops changing between ticks."""
+        if not os.path.isdir(SAVE_DIR):
+            return
+        present = set(os.listdir(SAVE_DIR))
+        for name in list(self.pending_files):
+            if name not in present:               # failed transfer deletes the file
+                del self.pending_files[name]
+        for name in present:
+            path = os.path.join(SAVE_DIR, name)
+            try:
+                sig = self._signature(path)
+            except OSError:
+                continue
+            if (name, sig) in self.seen_files:
+                continue
+            if self.pending_files.get(name) == sig:
+                self.seen_files.add((name, sig))
+                del self.pending_files[name]
+                self.log(f"Received {name} ({sig[0]:,} bytes).")
+            else:
+                self.pending_files[name] = sig
+
+
+def main():
+    root = tk.Tk()
+    root.withdraw()
+    handle = simpledialog.askstring("P2P AirDrop", "Enter your display name:", parent=root)
+    if not handle or not handle.strip():
+        return
+    root.deiconify()
+    App(root, handle.strip())
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
