@@ -46,6 +46,7 @@ class App:
         self.peer_ips = []                # parallel to the listbox rows
         self.seen_files = set()           # (name, size, mtime) already announced
         self.pending_files = {}           # name -> signature, waiting to settle
+        self.transfer_progress = (0, 0)   # (bytes_sent, total_bytes)
 
         self.discovery = PeerDiscovery(BROADCAST_PORT, handle)
         self.transfer = FileTransfer(TCP_PORT, SAVE_DIR, sender_name=handle)
@@ -218,10 +219,19 @@ class App:
 
         self.progress = ttk.Progressbar(
             peers_card,
-            mode="indeterminate",
+            mode="determinate",
+            maximum=100,
+            value=0,
             style="Accent.Horizontal.TProgressbar",
         )
         self.progress.pack(fill="x")
+
+        self.progress_label = ttk.Label(
+            peers_card,
+            text="",
+            style="CardMuted.TLabel",
+        )
+        self.progress_label.pack(anchor="w", pady=(4,0))
 
         # Activity Card
         log_card = ttk.Frame(outer, style="Card.TFrame", padding=14)
@@ -323,15 +333,21 @@ class App:
         if not path:
             return
         self.sending = True
+        self.transfer_progress = (0,0)
         self.send_btn.state(["disabled"])
-        self.progress.start(12)
-        self.log(f"Sending {os.path.basename(path)} to {ip}...")
+        self.progress["value"] = 0
+        self.progress_label.configure(text="Hashing file before transfer...")
+        self.log(f"Sending {os.path.basename(path)} to {ip}...", "info")
+
+        def on_progress(sent: int, total: int):
+            self.transfer_progress = (sent, total)
 
         def worker():
             ok = self.transfer.send_file(ip, path)
             self.results.put((ok, os.path.basename(path), ip))
 
         threading.Thread(target=worker, daemon=True).start()
+        self._poll_progress()
 
     # ---------- periodic refresh ----------
     def _tick(self):
@@ -365,7 +381,10 @@ class App:
             while True:
                 ok, name, ip = self.results.get_nowait()
                 self.sending = False
-                self.progress.stop()
+                self.progress["value"] = 100 if ok else 0
+                self.progress_label.configure(
+                    text="Transfer complete (SHA-256 verified)" if ok else "Transfer failed"
+                )
                 self.send_btn.state(["!disabled"])
                 if ok:
                     self.log(f"Sent {name} to {ip}.")
@@ -411,6 +430,25 @@ class App:
                 self.log(f"Received {name} ({sig[0]:,} bytes).")
             else:
                 self.pending_files[name] = sig
+
+    def _poll_progress(self):
+        if not self.sending:
+            return
+        sent, total = self.transfer_progress
+        if total > 0:
+            pct = min(100.0, (sent / total) * 100)
+            self.progress["value"] = pct
+            if sent >= total:
+                self.progress_label.configure(
+                    text="100.0%  •  Verifying SHA-256 checksum..."
+                )
+            else:
+                sent_mb = sent / (1024 * 1024)
+                total_mb = total / (1024 * 1024)
+                self.progress_label.configure(
+                    text=f"{pct:.1f}%  ({sent_mb:.1f} / {total_mb:.1f} MB)"
+                )
+        self.root.after(50, self._poll_progress)
 
 
 def main():

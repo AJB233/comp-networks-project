@@ -129,7 +129,7 @@ class FileTransfer:
             buffer.extend(chunk)
         return bytes(buffer)
 
-    def send_file(self, target_ip: str, filepath: str) -> bool:
+    def send_file(self, target_ip: str, filepath: str, progress_callback=None) -> bool:
         """
         Initiates a connection to a peer, sends the metadata handshake, and streams 
         the file in chunks to prevent memory overflow.
@@ -153,10 +153,11 @@ class FileTransfer:
         Then it creates the socket connection using the targeted ip and the tcp port, I also added a timeout of 5 seconds just in case no connection is created
         """
         try:
+            filesize = os.path.getsize(filepath)
             metadata =  {
                         "sender": self.sender_name,
                         "filename": os.path.basename(filepath),
-                        "filesize_bytes": os.path.getsize(filepath),
+                        "filesize_bytes": filesize,
                         "checksum": generate_file_hash(filepath)
                         }
             
@@ -169,9 +170,17 @@ class FileTransfer:
                 it is actively using sendall on chunk to send that file over until the end.
                 """
                 sock.sendall(HEADER + data)
+
+                bytes_sent = 0
                 with open(filepath, "rb") as f:
                     while chunk := f.read(4096):
                         sock.sendall(chunk)
+                        bytes_sent += len(chunk)
+                        if progress_callback:
+                            progress_callback(bytes_sent, filesize)
+
+                if progress_callback and filesize == 0:
+                    progress_callback(0, 0)
                 """here we are waiting for the receivers reply, if they mark 1, then that means
                 that the file was sent successfully.
                 """
