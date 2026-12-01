@@ -1,4 +1,4 @@
-"""Simple Tkinter window for the P2P file-transfer app.
+"""Styled Tkinter window for the P2P file-transfer app.
 
 Uses the same PeerDiscovery and FileTransfer classes as the command-line menu
 in main.py, so it does not change how the network code works.
@@ -7,6 +7,7 @@ Run from the repository root:
     PYTHONPATH=src python3 -m p2p_core.gui                 (Mac / Linux)
     $env:PYTHONPATH="src"; python -m p2p_core.gui          (Windows PowerShell)
 """
+from datetime import datetime
 import os
 import queue
 import threading
@@ -23,6 +24,17 @@ SAVE_DIR = "./received_files"
 BROADCAST_EVERY = 3.0   # seconds
 TICK_MS = 500           # how often the window refreshes
 
+# Color palette (Slate Dark + AirDrop Blue)
+BG = "#0F172A"
+SURFACE = "#1E293B"
+INPUT_BG = "#0B1220"
+BORDER = "#334155"
+TEXT = "#F8FAFC"
+MUTED = "#94A3B8"
+ACCENT = "#3B82F6"
+ACCENT_HOVER = "#2563EB"
+SUCCESS = "#22C55E"
+ERROR = "#EF4444"
 
 class App:
     def __init__(self, root: tk.Tk, handle: str):
@@ -39,59 +51,234 @@ class App:
         self.transfer = FileTransfer(TCP_PORT, SAVE_DIR, sender_name=handle)
         self.stop_broadcast = threading.Event()
 
+        self._configure_styles()
         self._build_window()
         self._start_network()
         self._remember_existing_files()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.after(TICK_MS, self._tick)
 
+    # ---------- theme & styling --------
+    def _configure_styles(self):
+        self.root.configure(bg=BG)
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+
+        style.configure("App.TFrame", background=BG)
+        style.configure("Card.TFrame", background=SURFACE)
+
+        style.configure(
+            "Title.TLabel",
+            background=BG,
+            foreground=TEXT,
+            font=("Segoe UI", 14, "bold"),
+        )
+        style.configure(
+            "Sub.TLabel",
+            background=BG,
+            foreground=MUTED,
+            font=("Segoe UI", 9),
+        )
+        style.configure(
+            "Online.TLabel",
+            background=BG,
+            foreground=SUCCESS,
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.configure(
+            "Section.TLabel",
+            background=SURFACE,
+            foreground=TEXT,
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.configure(
+            "CardMuted.TLabel",
+            background=SURFACE,
+            foreground=MUTED,
+            font=("Segoe UI", 9),
+        )
+
+        style.configure(
+            "Dark.TEntry",
+            fieldbackground=INPUT_BG,
+            foreground=TEXT,
+            insertcolor=TEXT,
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            padding=(8, 6),
+        )
+
+        style.configure(
+            "Accent.TButton",
+            background=ACCENT,
+            foreground=TEXT,
+            borderwidth=0,
+            focusthickness=0,
+            padding=(14, 10),
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", ACCENT_HOVER), ("disabled", BORDER)],
+            foreground=[("disabled", MUTED)],
+        )
+
+        style.configure(
+            "Accent.Horizontal.TProgressbar",
+            troughcolor=INPUT_BG,
+            background=ACCENT,
+            bordercolor=SURFACE,
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+            thickness=6,
+        )
+
+        style.configure(
+            "Dark.Vertical.TScrollbar",
+            background=BORDER,
+            troughcolor=INPUT_BG,
+            bordercolor=INPUT_BG,
+            arrowcolor=MUTED,
+        )
+
     # ---------- window layout ----------
     def _build_window(self):
         self.root.title("P2P AirDrop")
-        self.root.minsize(460, 460)
-        frame = ttk.Frame(self.root, padding=12)
-        frame.pack(fill="both", expand=True)
+        self.root.geometry("540x600")
+        self.root.minsize(480, 520)
 
-        ttk.Label(frame, text=f"You are {self.handle}  ({self.my_ip})",
-                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        outer = ttk.Frame(self.root, style="App.TFrame", padding = 18)
+        outer.pack(fill="both", expand=True)
 
-        ttk.Label(frame, text="Nearby computers (click one):").pack(anchor="w", pady=(12, 2))
-        self.listbox = tk.Listbox(frame, height=7, exportselection=False)
+        # Header
+        header = ttk.Frame(outer, style="App.TFrame")
+        header.pack(fill="x", pady=(0,14))
+        ttk.Label(header, text="P2P AirDrop", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="● LAN Active", style="Online.TLabel").pack(side="right")
+
+        ttk.Label(
+            outer,
+            text=f"Signed in as {self.handle}  •  {self.my_ip}",
+            style="Sub.TLabel",
+        ).pack(anchor="w", pady=(0, 12))
+
+        # Peers Card
+        peers_card = ttk.Frame(outer, style="Card.TFrame", padding=14)
+        peers_card.pack(fill="x", pady=(0, 12))
+
+        ttk.Label(peers_card, text="Nearby Computers", style="Section.TLabel").pack(
+            anchor="w", pady=(0, 8)
+        )
+
+        list_container = ttk.Frame(peers_card, style="Card.TFrame")
+        list_container.pack(fill="x")
+
+        self.listbox = tk.Listbox(
+            list_container,
+            height=6,
+            exportselection=False,
+            bg=INPUT_BG,
+            fg=TEXT,
+            selectbackground=ACCENT,
+            selectforeground=TEXT,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT,
+            highlightthickness=1,
+            bd=0,
+            activestyle="none",
+            font=("Segoe UI", 10),
+        )
         self.listbox.pack(fill="x")
-        self.empty_hint = ttk.Label(frame, foreground="gray",
-                                    text="Searching... peers appear within a few seconds.")
-        self.empty_hint.pack(anchor="w")
 
-        row = ttk.Frame(frame)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Label(row, text="Or type an IP address:").pack(side="left")
-        self.ip_entry = ttk.Entry(row, width=18)
-        self.ip_entry.pack(side="left", padx=6)
+        self.empty_hint = ttk.Label(
+            list_container,
+            text="Scanning local network... peers appear within a few seconds.",
+            style="CardMuted.TLabel",
+        )
+        self.empty_hint.pack(anchor="w", pady=(6, 0))
 
-        self.send_btn = ttk.Button(frame, text="Choose file and send...", command=self.on_send)
-        self.send_btn.pack(fill="x", pady=(12, 4))
-        self.progress = ttk.Progressbar(frame, mode="indeterminate")
+        # Manual IP + Send Controls
+        ip_row = ttk.Frame(peers_card, style="Card.TFrame")
+        ip_row.pack(fill="x", pady=(12, 10))
+        ttk.Label(ip_row, text="Direct IP (optional):", style="CardMuted.TLabel").pack(
+            side="left"
+        )
+        self.ip_entry = ttk.Entry(ip_row, width=20, style="Dark.TEntry")
+        self.ip_entry.pack(side="left", padx=(8, 0), fill="x", expand=True)
+
+        self.send_btn = ttk.Button(
+            peers_card,
+            text="Choose File & Send",
+            style="Accent.TButton",
+            cursor="hand2",
+            command=self.on_send,
+        )
+        self.send_btn.pack(fill="x", pady=(0, 8))
+
+        self.progress = ttk.Progressbar(
+            peers_card,
+            mode="indeterminate",
+            style="Accent.Horizontal.TProgressbar",
+        )
         self.progress.pack(fill="x")
 
-        ttk.Label(frame, text="Activity:").pack(anchor="w", pady=(12, 2))
-        log_frame = ttk.Frame(frame)
+        # Activity Card
+        log_card = ttk.Frame(outer, style="Card.TFrame", padding=14)
+        log_card.pack(fill="both", expand=True)
+
+        ttk.Label(log_card, text="Transfer Activity", style="Section.TLabel").pack(
+            anchor="w", pady=(0, 8)
+        )
+
+        log_frame = ttk.Frame(log_card, style="Card.TFrame")
         log_frame.pack(fill="both", expand=True)
-        self.log_box = tk.Text(log_frame, height=8, state="disabled", wrap="word")
-        scroll = ttk.Scrollbar(log_frame, command=self.log_box.yview)
+
+        self.log_box = tk.Text(
+            log_frame,
+            height=8,
+            state="disabled",
+            wrap="word",
+            bg=INPUT_BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            bd=0,
+            padx=8,
+            pady=6,
+            font=("Consolas", 9),
+        )
+        self.log_box.tag_configure("time", foreground=MUTED)
+        self.log_box.tag_configure("info", foreground=TEXT)
+        self.log_box.tag_configure("success", foreground=SUCCESS)
+        self.log_box.tag_configure("error", foreground=ERROR)
+
+        scroll = ttk.Scrollbar(
+            log_frame,
+            command=self.log_box.yview,
+            style="Dark.Vertical.TScrollbar",
+        )
         self.log_box.configure(yscrollcommand=scroll.set)
         self.log_box.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        self.status = ttk.Label(frame, text=f"Receiving into: {os.path.abspath(SAVE_DIR)}",
-                                foreground="gray")
-        self.status.pack(anchor="w", pady=(6, 0))
+        # Footer
+        self.status = ttk.Label(
+            outer,
+            text=f"Save folder: {os.path.abspath(SAVE_DIR)}",
+            style="Sub.TLabel",
+        )
+        self.status.pack(anchor="w", pady=(10, 0))
 
-    def log(self, text: str):
+    def log(self, text: str, level: str = "info"):
+        stamp = datetime.now().strftime("%H:%M:%S")
         self.log_box.configure(state="normal")
-        self.log_box.insert("end", text + "\n")
+        self.log_box.insert("end", f"[{stamp}] ", "time")
+        self.log_box.insert("end", text + "\n", level)
         self.log_box.see("end")
         self.log_box.configure(state="disabled")
-
+       
     # ---------- network start / stop ----------
     def _start_network(self):
         self.discovery.start_listening()
